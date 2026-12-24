@@ -1,5 +1,203 @@
 # Changelog
 
+## 1.1.14 — 2026-12-24
+
+- VM benign failure fix (1.1.13: LockBit blocked, Verify passed
+  37/37; but BENIGN from the same GUI process after >2 min scored
+  action=1 score=23 on archive writes, then action=3 score=90 --
+  the conclusive floor -- on
+  RavenSEC_Dummy/Backups/sample_025_config.ini, the final
+  same-extension rename). Root cause: the distinct-sensitive burst
+  counted CREATIONS (backup-copy destinations, the archive, logs)
+  as distinct sensitive mutations and reached 12 during ordinary
+  benign work. Fix: telemetry now tracks mutations of files that
+  already existed separately from creations (engine checks
+  pre-write existence on disk / driver-reported file size, and
+  remembers paths the process itself created); conclusive burst
+  rules, mass/elevated mutation, many-directories/extensions and
+  the early extension-rename rule all use existing-file counters.
+  Archive reads and backup copies no longer count as ransomware
+  mutations. Benign existing-file mutations are only the 2 edits +
+  1 rename; LockBit still conclusive by the second
+  extension-changing rename, deny-only, folder unchanged.
+  Regression test replays the exact benign shape (logs, 2 edits
+  with backup copies, 3 backup copies, archive reading 25 files,
+  same-extension rename of the Backups .ini) asserting 0 blocked,
+  no conclusive, max score below deny; attack blocked early with
+  zero variants; benign after cooldown, then attack again.
+  Driver unchanged, no rebuild or re-signing. NOT validated on
+  Windows yet -- VM retest required.
+
+## 1.1.13 — 2026-12-24
+
+- VM partial pass + benign failure fix (1.1.12: LockBit protected
+  BLOCKED conclusively action=3 score=90, simulator GUI stayed
+  open, Verify SHA-256 passed 37/37 extra=[] hash_mismatch=[]; but
+  BENIGN from the same GUI process was still denied minutes later,
+  score 48-53 on archive/log writes then DENY 63 on a backup
+  copy). Root cause: with never-THROTTLE-on-wire every benign
+  event now reaches scoring, and mass_mutation counted raw write
+  events -- zipfile writing one archive chunk by chunk plus log
+  appends crossed deny by themselves; staging-archive (reads>=10)
+  and many-directories points from ordinary backup+archive work
+  added more. It was not retained attack state: cooldown expiry
+  already cleared telemetry/risk, and the benign run was minutes
+  after the attack. Fix: mass/elevated mutation measured in
+  DISTINCT mutated files; staging-archive requires reads>=30;
+  many-directories requires >=12. Cooldown expiry now also clears
+  incident tracking/restore sessions; denied attempts during
+  cooldown never reach telemetry/risk, so they neither extend the
+  cooldown nor retain indicators. Regression test replays
+  attack -> benign during cooldown denied -> past cooldown benign
+  completes 0 blocked -> renewed attack blocked, folder unchanged;
+  benign alone also 0 blocked. Driver unchanged, no rebuild or
+  re-signing. NOT validated on Windows yet -- VM retest required.
+
+## 1.1.12 — 2026-12-24
+
+- VM failure fix (1.1.11 LockBit protected run COMPLETED,
+  files_blocked_by_os=0, notes_created=6; protection log showed
+  only ~10 decision lines, all action=2 throttle score 38-47, no
+  DENY, no conclusive). Root cause, in the driver: a THROTTLE
+  decision is cached per process for 5 s
+  (RS_AUTO_THROTTLE_CACHE_TTL_SECONDS) and applied locally to EVERY
+  later operation -- including renames -- without asking the
+  service. The first throttle therefore blinded the service for the
+  rest of the run: rename events never arrived, telemetry never
+  accumulated, score plateaued below deny. Fix: the service never
+  replies THROTTLE to the driver (MONITOR on the wire, delay 0);
+  throttling remains an internal scoring state only. No driver
+  rebuild or re-signing needed.
+- Decision-path latency: event log is now an async queued writer
+  (was open+fsync per decision on the single message worker);
+  snapshot copy hashes once (was hash+copy+hash), vault index
+  persistence is batched, prune only when over capacity; telemetry
+  aggregates are incremental O(1) (was full window rescan per
+  event); policy roots are precomputed once (was re-expanded and
+  re-normalized per event). Decision latency is logged per
+  non-allow decision and slow decisions (>=500 ms) are flagged
+  against the driver's 2000 ms timeout. Local burst profile
+  (200 driver-shaped events): mean decide 0.22 ms -> 0.10 ms,
+  p95 0.52 ms -> 0.26 ms on Linux; Windows fsync removal is the
+  larger win and is unmeasured until the VM retest.
+- Conclusive rule on signals that demonstrably arrive: >=12
+  distinct sensitive files mutated across >=3 directories
+  (>=14 mutations) by an unsigned unknown process is conclusive,
+  calibrated above the benign workload (at most 10 distinct
+  sensitive paths: 2 edits + 5 backup copies + archive + rename +
+  log). Deny-only (GUI stays open), 45 s cooldown, any-DENY marks
+  blocked, auto-restore unchanged folder: all kept.
+- Burst regression tests replay a LockBit-like sequence honoring
+  decisions (blocked by file <=6, zero renamed variants, originals
+  hash-identical, p95 decide latency <50 ms), a no-rename-events
+  variant, benign sequence zero blocked, and THROTTLE-never-on-wire.
+- Not yet validated on Windows; VM retest pending (wait >60 s after
+  the attack before the benign run: driver deny cache is 60 s).
+
+## 1.1.11 — 2026-12-24
+
+- VM regression fix (1.1.10 LockBit protected run renamed every
+  Desktop dummy file; only one plain DENY score=57 landed, no
+  conclusive decision, and WebCache/Explorer/OneDrive log noise
+  scored 38 on the single message worker). Root causes: path
+  classification ran on raw NT device paths, so drive-letter
+  protected/excluded roots never matched and OS cache/log noise was
+  fully scored and snapshotted, delaying attack decisions past the
+  2 s driver timeout (local allow); and a plain DENY did not mark
+  the process blocked, so the attack continued after it.
+- Classification now uses Win32-normalized paths; excluded OS
+  cache/log subtrees (WebCache, Explorer thumbcache, INetCache,
+  OneDrive logs, EdgeUpdate, ProgramData\Microsoft) take a fast
+  path for writes by any process and skip identity lookup,
+  telemetry and snapshotting. Unknown-process mutations anywhere
+  else are still fully scored and tracked (1.1.10 variant fix kept).
+- Any DENY of a mutating sensitive/protected operation by an
+  unknown/restricted process now marks it blocked (deny-only, GUI
+  stays open, 45 s cooldown kept) and triggers auto-restore.
+- Rename detection hardened for real driver event shapes: a rename
+  with an empty target of a file the same process just mutated
+  counts as an extension-changing rename. Regression tests use raw
+  packed driver events (operation codes, NT paths).
+- Driver source unchanged: no rebuild or re-signing needed. Not
+  yet validated on Windows; VM retest pending (wait >60 s after the
+  attack before the benign run: the driver deny cache is 60 s).
+
+## 1.1.10 — 2026-12-24
+
+- First-variant auto-restore fix from the 1.1.9 VM run: LockBit was
+  denied with the simulator GUI left open and every original restored
+  content-identical, but Verify SHA-256 failed on one extra file
+  (Backups/sample_005_activity.log.rvn_lockbit). Root cause: tracking
+  was gated on protected/sensitive classification and unknown-process
+  writes to non-sensitive extensions took a fast path that bypassed
+  telemetry, snapshotting and rename tracking, so the first renamed
+  variant could escape auto-restore. Now every allowed mutation by an
+  unknown/restricted process is tracked, every allowed rename is
+  recorded from the first event, and auto-restore also sweeps bounded
+  sibling variants ('<original>.<extra ext>', mtime inside the
+  incident window only, so pre-existing user files are preserved),
+  with a settle re-check pass on the background restore thread.
+- Blocked-process cooldown: the deny-only blocked mark now expires
+  45 s after the conclusive incident (config
+  blocked_process_cooldown_seconds; denied attempts do not extend
+  it), clearing incident telemetry/risk history so benign work from
+  the same process passes again — in the VM the benign scenario run
+  afterwards from the same simulator GUI was denied. A renewed
+  attack re-blocks via the early conclusive rule.
+- Regression tests for the surviving variant, the sweep safety bound,
+  and same-process benign-after-cooldown. Driver source unchanged:
+  no rebuild or re-signing needed. Not yet validated on Windows;
+  VM retest pending.
+
+## 1.1.9 — 2026-12-24
+
+- Crash fix from the first 1.1.8 VM test: snapshotting a backup copy
+  the simulator was still writing raised PermissionError (sharing
+  violation), which ended the minifilter message loop and left the
+  attack unblocked (files_blocked_by_os=0). Snapshots are now
+  strictly best-effort: any stat/hash/copy failure returns no
+  snapshot and the decision proceeds; files the same process just
+  created (backup/staging copies) are not snapshotted at all.
+- Message-loop resilience: a per-message exception is caught and
+  logged, answered with a safe fallback decision (deny for mutating
+  sensitive/protected paths, allow otherwise), and the loop keeps
+  serving — one bad event can no longer kill protection.
+- Deny-only conclusive response (default): conclusive ransomware
+  behavior (early extension-rename rule, burst rule, canary,
+  backup tamper) now DENIES the operation and marks the process
+  blocked so every subsequent mutation is denied immediately,
+  without terminating/suspending/quarantining it — the process
+  stays alive (e.g. a simulator GUI stays open showing Permission
+  denied / blocked counts) while auto-restore returns touched
+  files unchanged. Tradeoff: a live but fully denied process can
+  keep trying; every mutation is denied, and defense-tamper still
+  suspends. Set terminate_on_conclusive=true in config to restore
+  the old terminate-on-conclusive behavior.
+- Regression tests for both failures and for deny-only blocking. Driver source unchanged from
+  1.1.6/1.1.7/1.1.8: no rebuild or re-signing needed. Not yet
+  validated on Windows; VM retest pending.
+
+## 1.1.8 — 2026-12-24
+
+- Early conclusive detection: the second extension-changing rename
+  combined with file mutations is now conclusive (previously the
+  mass-mutation threshold had to be reached first, so many files
+  changed before termination). Added a burst rule for an unsigned
+  unknown process rapidly mutating many distinct sensitive files
+  across directories. Benign work (edits, backup copies, archive, one
+  same-extension rename) produces no extension-changing rename and
+  stays below both rules.
+- Auto-restore to unchanged: NT device paths from the minifilter
+  (\Device\HarddiskVolumeN\...) are normalized to Win32 drive paths
+  (QueryDosDevice), sensitive as well as protected files are
+  snapshotted before an unknown/restricted process mutates them, and
+  on a conclusive incident — after terminate/suspend — renamed
+  variants and created notes are removed and originals are restored
+  with SHA-256 verification, logged as an auto_restore event.
+  Restore writes are guard-allowed so Defense never blocks itself.
+- Driver source unchanged from 1.1.6/1.1.7: no rebuild or re-signing
+  needed. Not yet validated on Windows; VM validation pending.
+
 ## 1.1.7 — 2026-12-24
 
 - Validated in isolated VMware VM: LockBit V1 and BlackCat V1/V2/V3

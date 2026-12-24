@@ -103,7 +103,7 @@ class DoctorEvaluationTests(unittest.TestCase):
             cfg = DefenseConfig(state_dir=str(Path(tmp) / "state"),
                                 protected_roots=[str(root)])
             report = run_doctor(cfg, str(Path(tmp) / "config.json"))
-            self.assertEqual(report["version"], "1.1.7")
+            self.assertEqual(report["version"], "1.1.14")
             self.assertTrue(report["coverage"]["whole_device"])
             names = {c["name"] for c in report["checks"]}
             self.assertTrue({"python", "config", "protected_roots",
@@ -131,12 +131,12 @@ class DoctorEvaluationTests(unittest.TestCase):
 
 class ReleaseConsistencyTests(unittest.TestCase):
     def test_version_sync(self):
-        self.assertEqual(VERSION, "1.1.7")
-        self.assertEqual(__version__, "1.1.7")
-        self.assertEqual((ROOT / "VERSION").read_text().strip(), "1.1.7")
-        self.assertIn('version = "1.1.7"',
+        self.assertEqual(VERSION, "1.1.14")
+        self.assertEqual(__version__, "1.1.14")
+        self.assertEqual((ROOT / "VERSION").read_text().strip(), "1.1.14")
+        self.assertIn('version = "1.1.14"',
                       (ROOT / "pyproject.toml").read_text())
-        self.assertIn('MyAppVersion "1.1.7"',
+        self.assertIn('MyAppVersion "1.1.14"',
                       (ROOT / "installer" / "RavenSECDefense.iss")
                       .read_text())
 

@@ -63,7 +63,11 @@ class SnapshotVault:
         self.objects_dir.mkdir(parents=True, exist_ok=True)
         self.quarantine_dir.mkdir(parents=True, exist_ok=True)
         self._records: dict[str, SnapshotRecord] = {}
+        self._index_dirty = 0
+        self._index_saved_at = 0.0
+        self._approx_bytes = 0
         self._load_index()
+        self._approx_bytes = self.total_bytes()
 
     # -- index ----------------------------------------------------------
     def _load_index(self) -> None:
@@ -89,6 +93,21 @@ class SnapshotVault:
 
     # -- snapshot / restore ---------------------------------------------
     def snapshot_file(self, path: str | Path, reason: str = "copy_on_write") -> SnapshotRecord | None:
+        """Best-effort copy-on-write snapshot.
+
+        Snapshotting must NEVER break a protection decision: the source
+        may be locked by the process writing it (sharing violation ->
+        PermissionError on Windows), may vanish mid-hash, or the vault
+        may be unwritable. Any failure returns None; the decision that
+        triggered the snapshot proceeds without it.
+        """
+        try:
+            return self._snapshot_file_inner(path, reason)
+        except (OSError, VaultError):
+            return None
+
+    def _snapshot_file_inner(self, path: str | Path,
+                             reason: str) -> SnapshotRecord | None:
         source = Path(path)
         try:
             size = source.stat().st_size
@@ -96,27 +115,56 @@ class SnapshotVault:
             return None
         if size > self.max_file_bytes or not source.is_file():
             return None
-        digest = sha256_file(source)
-        destination = self._object_path(digest)
-        with self._lock:
-            if not destination.exists():
-                destination.parent.mkdir(parents=True, exist_ok=True)
-                tmp = destination.with_suffix(".tmp")
-                shutil.copyfile(source, tmp)
-                if sha256_file(tmp) != digest:
+        # Copy first, hash the copy once. The old path hashed the
+        # source, copied it, then hashed the copy again, rewrote the
+        # whole JSON index, and scanned every record in prune() -- all
+        # on the single driver message worker, inside the driver's
+        # 2 s decision window, for every first-touched file. The
+        # pre-write event means the attacker has not written yet, so
+        # the copy is the original; its hash names the object.
+        self.objects_dir.mkdir(parents=True, exist_ok=True)
+        tmp = self.objects_dir / f".snap-{uuid.uuid4().hex}.tmp"
+        try:
+            shutil.copyfile(source, tmp)
+            digest = sha256_file(tmp)
+            destination = self._object_path(digest)
+            with self._lock:
+                if destination.exists():
                     tmp.unlink(missing_ok=True)
-                    raise VaultError("snapshot copy failed integrity check")
-                os.replace(tmp, destination)
-                try:
-                    os.chmod(destination, 0o400)
-                except OSError:
-                    pass
-            record = SnapshotRecord(uuid.uuid4().hex, str(source), digest, size,
-                                    time.time(), reason)
-            self._records[record.snapshot_id] = record
-            self._save_index_locked()
-        self.prune()
+                else:
+                    destination.parent.mkdir(parents=True, exist_ok=True)
+                    os.replace(tmp, destination)
+                    try:
+                        os.chmod(destination, 0o400)
+                    except OSError:
+                        pass
+                record = SnapshotRecord(uuid.uuid4().hex, str(source),
+                                        digest, size, time.time(), reason)
+                self._records[record.snapshot_id] = record
+                self._approx_bytes += size
+                # Index persistence is batched: in-memory records are
+                # authoritative for auto-restore; the JSON index only
+                # needs to survive a restart approximately.
+                self._index_dirty += 1
+                if (self._index_dirty >= 25
+                        or time.time() - self._index_saved_at >= 2.0):
+                    self._save_index_locked()
+                    self._index_dirty = 0
+                    self._index_saved_at = time.time()
+        except BaseException:
+            tmp.unlink(missing_ok=True)
+            raise
+        if self._approx_bytes > self.capacity_bytes:
+            self.prune()
+            self._approx_bytes = self.total_bytes()
         return record
+
+    def flush_index(self) -> None:
+        with self._lock:
+            if self._index_dirty:
+                self._save_index_locked()
+                self._index_dirty = 0
+                self._index_saved_at = time.time()
 
     def list_snapshots(self, limit: int = 200) -> list[dict]:
         with self._lock:

@@ -32,7 +32,7 @@ DEFAULT_RANSOM_NOTE_PATTERNS = [
     r"@.*\.(txt|html)$", r"restore[_ -]?files.*\.(txt|html)$",
 ]
 DEFAULT_ARCHIVE_EXTENSIONS = [".zip", ".7z", ".rar", ".tar", ".gz", ".tgz"]
-VERSION = "1.1.7"
+VERSION = "1.1.14"
 DEFAULT_EXCLUDED_ROOTS = [
     r"%SystemRoot%", r"%ProgramFiles%", r"%ProgramFiles(x86)%",
     r"%ProgramData%\Microsoft", r"C:\Recovery", r"C:\$Recycle.Bin",
@@ -108,6 +108,19 @@ class DefenseConfig:
     canaries_per_root: int = 3
     copy_on_write: bool = True
     respond_to_processes: bool = True
+    # Deny-only by default: conclusive ransomware behavior denies
+    # every mutating operation and marks the process blocked, but
+    # does not terminate/suspend/quarantine it (the process stays
+    # alive, e.g. a simulator GUI showing Permission denied).
+    # Set True to restore terminate-on-conclusive behavior.
+    terminate_on_conclusive: bool = False
+    # Deny-only blocked mark expiry: a conclusively blocked process
+    # returns to normal scoring this many seconds after the conclusive
+    # incident (denied attempts do not extend it, or a process that
+    # later behaves benignly could never recover while trying).
+    # Incident telemetry/risk history is cleared on expiry so benign
+    # work passes; a renewed attack re-blocks via the early rule.
+    blocked_process_cooldown_seconds: float = 45.0
 
     # Derived locations -------------------------------------------------
     @property
@@ -210,7 +223,8 @@ class DefenseConfig:
         if thresholds != sorted(thresholds) or not all(0 <= t <= 100 for t in thresholds):
             raise ValueError("risk thresholds must be ascending within 0..100")
         for name in ("window_seconds", "risk_half_life_seconds",
-                     "polling_interval_seconds"):
+                     "polling_interval_seconds",
+                     "blocked_process_cooldown_seconds"):
             if float(getattr(self, name)) <= 0:
                 raise ValueError(f"{name} must be positive")
         for name in ("mass_mutation_threshold", "snapshot_max_file_bytes",

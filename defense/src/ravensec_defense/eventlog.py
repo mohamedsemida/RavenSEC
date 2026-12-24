@@ -8,6 +8,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import queue
 import threading
 import time
 from pathlib import Path
@@ -32,6 +33,18 @@ class EventLog:
         self.backups = int(backups)
         self._lock = threading.Lock()
         self._prev_hash = self._last_hash()
+        # Async writer: append() must never block a protection decision
+        # on disk I/O. The old implementation opened the file and
+        # fsync'd on EVERY decision, on the single driver message
+        # worker, inside the driver's 2 s decision window. Records are
+        # hash-chained in enqueue order by the writer thread; fsync is
+        # batched. flush() (called by read_recent/verify) waits until
+        # the queue is durable.
+        self._queue: queue.Queue = queue.Queue(maxsize=10000)
+        self._writer = threading.Thread(target=self._write_loop,
+                                        name="ravendefense-eventlog",
+                                        daemon=True)
+        self._writer.start()
 
     def _last_hash(self) -> str:
         try:
@@ -47,25 +60,94 @@ class EventLog:
         return GENESIS
 
     def append(self, event_type: str, data: dict[str, Any]) -> dict[str, Any]:
-        with self._lock:
-            self._rotate_if_needed()
-            payload = {"ts": time.time(), "type": event_type, "data": data,
-                       "prev_hash": self._prev_hash}
-            payload["hash"] = _record_hash(self._prev_hash, payload)
-            line = json.dumps(payload, ensure_ascii=False) + "\n"
-            with self.path.open("a", encoding="utf-8") as handle:
-                handle.write(line)
-                handle.flush()
-                os.fsync(handle.fileno())
-            self._prev_hash = payload["hash"]
-            return payload
+        """Enqueue a record; returns immediately (never fsyncs inline).
 
-    def _rotate_if_needed(self) -> None:
+        If the queue is somehow full (writer stalled), the record is
+        dropped rather than stalling a protection decision; the hash
+        chain simply never contains it.
+        """
+        payload = {"ts": time.time(), "type": event_type, "data": data}
         try:
-            if self.path.stat().st_size < self.max_bytes:
+            self._queue.put_nowait(payload)
+        except queue.Full:
+            pass
+        return payload
+
+    def flush(self, timeout: float = 10.0) -> None:
+        """Wait until every queued record is written and fsync'd."""
+        done = threading.Event()
+        try:
+            self._queue.put(done, timeout=timeout)
+        except queue.Full:
+            return
+        done.wait(timeout)
+
+    def _write_loop(self) -> None:
+        pending_flush: list[threading.Event] = []
+        while True:
+            try:
+                item = self._queue.get(timeout=1.0)
+            except queue.Empty:
+                item = None
+            batch: list[dict[str, Any]] = []
+            while item is not None:
+                if isinstance(item, threading.Event):
+                    pending_flush.append(item)
+                else:
+                    batch.append(item)
+                try:
+                    item = self._queue.get_nowait()
+                except queue.Empty:
+                    item = None
+            if not batch and not pending_flush:
+                continue
+            try:
+                with self._lock:
+                    self._rotate_if_needed()
+                    lines = []
+                    for payload in batch:
+                        payload["prev_hash"] = self._prev_hash
+                        payload["hash"] = _record_hash(
+                            self._prev_hash, payload)
+                        self._prev_hash = payload["hash"]
+                        lines.append(json.dumps(payload,
+                                                ensure_ascii=False))
+                    if lines:
+                        # Rotate mid-batch too: a burst must not blow
+                        # past max_bytes just because it arrived at once.
+                        handle = self.path.open("a", encoding="utf-8")
+                        try:
+                            size = self.path.stat().st_size
+                            for line in lines:
+                                encoded = (line + "\n").encode("utf-8")
+                                if size and size + len(encoded) > self.max_bytes:
+                                    handle.flush()
+                                    os.fsync(handle.fileno())
+                                    handle.close()
+                                    self._rotate_if_needed(force=True)
+                                    handle = self.path.open(
+                                        "a", encoding="utf-8")
+                                    size = 0
+                                handle.write(line + "\n")
+                                size += len(encoded)
+                            handle.flush()
+                            os.fsync(handle.fileno())
+                        finally:
+                            handle.close()
+            except OSError:
+                pass  # logging must never kill protection
+            finally:
+                for event in pending_flush:
+                    event.set()
+                pending_flush = []
+
+    def _rotate_if_needed(self, force: bool = False) -> None:
+        try:
+            if not force and self.path.stat().st_size < self.max_bytes:
                 return
         except OSError:
-            return
+            if not force:
+                return
         for index in range(self.backups, 0, -1):
             src = self.log_dir / (f"events.jsonl.{index}" if index > 1 else "events.jsonl.1")
             dst = self.log_dir / f"events.jsonl.{index + 1}"
@@ -78,6 +160,7 @@ class EventLog:
         # Chain continues across rotation: _prev_hash is preserved.
 
     def read_recent(self, limit: int = 100) -> list[dict[str, Any]]:
+        self.flush()
         limit = max(1, min(int(limit), 1000))
         records: list[dict[str, Any]] = []
         try:
@@ -93,6 +176,7 @@ class EventLog:
         return records[-limit:]
 
     def verify(self) -> dict[str, Any]:
+        self.flush()
         prev = GENESIS
         count = 0
         files = [self.log_dir / f"events.jsonl.{i}"

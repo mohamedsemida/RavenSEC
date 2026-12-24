@@ -84,6 +84,21 @@ _EXCLUDED_TOP_LEVEL = {
     "system volume information", "recovery", "efi", "boot",
 }
 
+# OS/application cache and log subtrees whose constant write noise
+# (WebCache, thumbcache, Search gatherer, EdgeUpdate, OneDrive sync
+# logs) must never queue ahead of attack events on the single driver
+# message worker. Narrow, specific subtrees only: user data elsewhere
+# under AppData/ProgramData is still scored and tracked.
+_EXCLUDED_MARKERS = (
+    "/appdata/local/microsoft/windows/webcache/",
+    "/appdata/local/microsoft/windows/explorer/",
+    "/appdata/local/microsoft/windows/inetcache/",
+    "/appdata/local/microsoft/windows/temporary internet files/",
+    "/appdata/local/microsoft/onedrive/logs/",
+    "/appdata/local/microsoft/edgeupdate/",
+    "/programdata/microsoft/",
+)
+
 
 class TrustPolicy:
     def __init__(self, config: DefenseConfig):
@@ -92,11 +107,26 @@ class TrustPolicy:
         self._note_res = [re.compile(p, re.I) for p in config.ransom_note_patterns]
         self._protected_exts = set(config.protected_extensions)
         self._archive_exts = set(config.archive_extensions)
+        # Precomputed normalized roots: classify_path runs per driver
+        # event on the single message worker; re-expanding env vars
+        # and re-normalizing every root per event was pure latency
+        # inside the driver's 2 s decision window.
+        self._state_norm = normalize_path(str(config.state_path))
+        self._protected_norm = [normalize_path(r) for r in
+                                config.expanded_protected_roots()]
+        if config.coverage_mode == "whole_device":
+            self._protected_norm += [normalize_path(r) for r in
+                                     _discovered_roots_cached()]
+        self._excluded_norm = [normalize_path(r) for r in
+                               config.expanded_excluded_roots()]
+        self._blocklist = {h.lower() for h in config.blocklist_hashes}
+        self._trusted_publishers = {
+            p.strip().lower() for p in config.trusted_publishers}
 
     # -- identity trust -------------------------------------------------
     def classify_process(self, identity: ProcessIdentity) -> TrustLevel:
         digest = (identity.sha256 or "").lower()
-        if digest and digest in {h.lower() for h in self.config.blocklist_hashes}:
+        if digest and digest in self._blocklist:
             return TrustLevel.BLOCKED
         if self._is_system_process(identity):
             return TrustLevel.SYSTEM
@@ -111,7 +141,7 @@ class TrustPolicy:
             return TrustLevel.TRUSTED
         if (identity.signed and identity.publisher
                 and identity.publisher.strip().lower()
-                in {p.strip().lower() for p in self.config.trusted_publishers}
+                in self._trusted_publishers
                 and digest):
             return TrustLevel.TRUSTED
         return TrustLevel.UNKNOWN
@@ -125,17 +155,18 @@ class TrustPolicy:
             and "microsoft" in identity.publisher.lower()
 
     # -- path classification --------------------------------------------
+    @staticmethod
+    def _within_norm(normalized: str, root_norm: str) -> bool:
+        return normalized == root_norm or normalized.startswith(
+            root_norm + "/")
+
     def classify_path(self, path: str, target_path: str = "") -> PathClassification:
         combined = f"{path} {target_path}"
         normalized = normalize_path(path)
-        state = normalize_path(str(self.config.state_path))
-        defense_owned = bool(state) and path_is_within(path, str(self.config.state_path))
-        in_root = any(path_is_within(path, root)
-                      for root in self.config.expanded_protected_roots())
-        if self.config.coverage_mode == "whole_device":
-            in_root = in_root or any(
-                path_is_within(path, root)
-                for root in _discovered_roots_cached())
+        defense_owned = bool(self._state_norm) and self._within_norm(
+            normalized, self._state_norm)
+        in_root = any(self._within_norm(normalized, root)
+                      for root in self._protected_norm)
         ext = extension_of(path)
         excluded = self._is_excluded(path)
         everywhere = (self.config.coverage_mode == "whole_device"
@@ -157,8 +188,12 @@ class TrustPolicy:
             defense_owned=defense_owned)
 
     def _is_excluded(self, path: str) -> bool:
-        if any(path_is_within(path, root)
-               for root in self.config.expanded_excluded_roots()):
+        normalized = "/" + normalize_path(path).strip("/") + "/"
+        if any(marker in normalized for marker in _EXCLUDED_MARKERS):
+            return True
+        normalized_plain = normalize_path(path)
+        if any(self._within_norm(normalized_plain, root)
+               for root in self._excluded_norm):
             return True
         parts = [p for p in normalize_path(path).split("/") if p]
         # DOS form: [c:, windows, ...]; NT form:

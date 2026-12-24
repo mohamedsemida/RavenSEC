@@ -55,13 +55,27 @@ class RiskEngine:
                 Operation.CREATE_WRITE, Operation.WRITE, Operation.RENAME):
             indicators.append(Indicator("ransom_note", 35,
                 "Creation of a file matching ransom-note naming patterns"))
-        if stats.mutations >= cfg.mass_mutation_threshold:
-            over = stats.mutations / max(1, cfg.mass_mutation_threshold)
+        # Mass mutation is measured in DISTINCT files, not write
+        # events: with every event now reaching the service (no
+        # THROTTLE reply for the driver to cache), ordinary work --
+        # zipfile writing an archive chunk by chunk, log appends --
+        # produces dozens of writes to one file and crossed deny in
+        # the 1.1.12 VM benign run (score 63). Ransomware mutates
+        # many distinct files; benign work mutates few.
+        # Distinct EXISTING files: creating backup copies, an archive
+        # and logs is not mass mutation of user data (1.1.13 VM benign
+        # run reached the conclusive burst on creations alone).
+        if stats.distinct_existing_mutated_paths >= cfg.mass_mutation_threshold:
+            over = stats.distinct_existing_mutated_paths / max(
+                1, cfg.mass_mutation_threshold)
             indicators.append(Indicator("mass_mutation", min(40.0, 20 + 10 * over),
-                f"{stats.mutations} file mutations in the telemetry window"))
-        elif stats.mutations >= max(5, cfg.mass_mutation_threshold // 3):
+                f"{stats.distinct_existing_mutated_paths} distinct existing "
+                "files mutated in the telemetry window"))
+        elif stats.distinct_existing_mutated_paths >= max(
+                5, cfg.mass_mutation_threshold // 3):
             indicators.append(Indicator("elevated_mutation", 10,
-                f"{stats.mutations} file mutations in the telemetry window"))
+                f"{stats.distinct_existing_mutated_paths} distinct existing "
+                "files mutated in the telemetry window"))
         if (trust is TrustLevel.UNKNOWN and not identity.signed
                 and classification.sensitive
                 and stats.high_entropy_writes >= 3):
@@ -69,7 +83,59 @@ class RiskEngine:
                 "repeated_high_entropy_overwrite", 30,
                 f"{stats.high_entropy_writes} protected files overwritten with "
                 "near-random content by an unsigned unknown process"))
-        if stats.mutations >= cfg.mass_mutation_threshold and (
+        # Early conclusive impact: ransomware modifies a file and renames
+        # it to a new extension file-by-file, so the second
+        # extension-changing rename amid mutations is already conclusive.
+        # Waiting for the mass-mutation threshold lets many files change
+        # first. Benign work (edits, backup copies, one same-extension
+        # rename) never produces an extension-changing rename at all.
+        if stats.extension_change_renames >= 2 and stats.existing_mutations >= 4:
+            indicators.append(Indicator(
+                "early_extension_rename_impact", 40,
+                "Repeated extension-changing renames combined with file "
+                "mutation is conclusive ransomware behavior",
+                conclusive=True))
+        # Burst impact for families that modify many files before any
+        # rename: an unsigned unknown process rapidly mutating many
+        # distinct sensitive files across directories. Calibrated above
+        # benign workloads (a few edits/copies/archive in one tree).
+        if (trust is TrustLevel.UNKNOWN and not identity.signed
+                and classification.sensitive
+                and stats.distinct_existing_mutated_paths >= 14
+                and stats.existing_mutations >= 16
+                and stats.distinct_existing_dirs >= 4):
+            indicators.append(Indicator(
+                "burst_sensitive_mutation", 40,
+                f"{stats.distinct_existing_mutated_paths} distinct existing "
+                f"files mutated across {stats.distinct_existing_dirs} "
+                "directories by an "
+                "unsigned unknown process",
+                conclusive=True))
+        # Conclusive from signals that demonstrably arrive even when
+        # rename events are lost/throttled in the driver: rapid
+        # mutation of many DISTINCT EXISTING sensitive files.
+        # Creations do not count: in the 1.1.13 VM run the benign
+        # workload (2 edits, backup copies, one archive, logs, one
+        # same-extension rename) reached 12 distinct sensitive
+        # mutated paths counting copy destinations/archive/logs and
+        # this rule floored the score to 90 on the rename. Benign
+        # existing-file mutations are only the 2 edits + 1 rename;
+        # LockBit impact mutates an existing dummy file per step and
+        # crosses 12 within the first dozen files (the extension-
+        # rename rule normally fires far earlier).
+        if (trust is TrustLevel.UNKNOWN and not identity.signed
+                and classification.sensitive
+                and stats.distinct_existing_sensitive_mutated_paths >= 12
+                and stats.existing_mutations >= 14
+                and stats.distinct_existing_dirs >= 3):
+            indicators.append(Indicator(
+                "distinct_sensitive_burst", 40,
+                f"{stats.distinct_existing_sensitive_mutated_paths} distinct "
+                "existing sensitive files mutated across "
+                f"{stats.distinct_existing_dirs} directories by an unsigned "
+                "unknown process",
+                conclusive=True))
+        if stats.existing_mutations >= cfg.mass_mutation_threshold and (
                 stats.extension_change_renames >= 3 or stats.renames >= 6):
             indicators.append(Indicator(
                 "mass_mutation_with_renames", 25,
@@ -80,12 +146,14 @@ class RiskEngine:
             indicators.append(Indicator(
                 "extension_change_renames", 20,
                 f"{stats.extension_change_renames} renames changed file extensions"))
-        if stats.distinct_dirs >= 8:
+        if stats.distinct_existing_dirs >= 12:
             indicators.append(Indicator("many_directories", 12,
-                f"Mutations span {stats.distinct_dirs} directories"))
-        if stats.distinct_extensions >= 6:
+                f"Existing-file mutations span "
+                f"{stats.distinct_existing_dirs} directories"))
+        if stats.distinct_existing_extensions >= 6:
             indicators.append(Indicator("many_extensions", 10,
-                f"Mutations span {stats.distinct_extensions} file extensions"))
+                f"Existing-file mutations span "
+                f"{stats.distinct_existing_extensions} file extensions"))
         if stats.renames >= 6:
             indicators.append(Indicator("rename_burst", 22,
                 f"{stats.renames} renames in the telemetry window"))
@@ -101,7 +169,7 @@ class RiskEngine:
                 and stats.mutations >= 5:
             indicators.append(Indicator("high_entropy_writes", 10,
                 "Repeated writes of near-random (encrypted-looking) content"))
-        if classification.archive and stats.reads >= 10 and mutating:
+        if classification.archive and stats.reads >= 30 and mutating:
             indicators.append(Indicator("staging_archive", 15,
                 "Bulk reads followed by archive creation (collection/staging)"))
         if trust is TrustLevel.UNKNOWN and not identity.signed and mutating:
@@ -133,6 +201,10 @@ class RiskEngine:
                 self._state.pop(oldest, None)
         return RiskAssessment(score=round(score, 2), indicators=indicators,
                               conclusive=conclusive)
+
+    def clear(self, process_key: str) -> None:
+        with self._lock:
+            self._state.pop(process_key, None)
 
     def current_score(self, process_key: str, now: float | None = None) -> float:
         with self._lock:

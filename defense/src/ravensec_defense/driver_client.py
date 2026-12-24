@@ -16,7 +16,9 @@ from ctypes import wintypes
 from typing import Callable
 
 from .engine import DefenseEngine
-from .models import Action, FileEvent, Operation, ProcessIdentity, TrustLevel
+from .models import (Action, Decision, FileEvent, Operation, ProcessIdentity,
+                     RiskAssessment, TrustLevel)
+from .paths import to_win32_path
 from .process_identity import get_process_identity
 from .protocol import (EVENT_SIZE, DecisionReply, DriverEvent, PolicyCommand,
                        PolicyUpdate)
@@ -33,6 +35,26 @@ def _filetime_to_unix(ticks: int) -> float:
     if not ticks:
         return time.time()
     return ticks / 10_000_000 - 11644473600
+
+
+def reply_action(decision: Decision) -> Action:
+    """Action actually sent to the minifilter.
+
+    NEVER reply THROTTLE. The driver caches a throttle decision per
+    process for RS_AUTO_THROTTLE_CACHE_TTL_SECONDS (5 s) and applies
+    it locally to EVERY later operation -- including renames -- without
+    asking the service. In the 1.1.11 VM run the first throttle
+    (score 38-47) therefore blinded the service for the rest of the
+    LockBit run: only ~10 decision lines, no rename events, score
+    plateau below deny, attack completed with files_blocked_by_os=0.
+    Throttling is an internal scoring state; on the wire it is MONITOR
+    (allow, keep watching) so every later event still reaches the
+    service and the conclusive rule can fire. No driver rebuild or
+    re-signing needed for this fix.
+    """
+    if decision.action is Action.THROTTLE:
+        return Action.MONITOR
+    return decision.action
 
 
 _identity_cache: dict[int, ProcessIdentity] = {}
@@ -53,11 +75,35 @@ def _cached_identity(pid: int) -> ProcessIdentity:
     return cached
 
 
-def driver_event_to_file_event(raw: DriverEvent) -> FileEvent:
+def driver_event_to_file_event(raw: DriverEvent, policy=None) -> FileEvent:
     try:
         operation = Operation(raw.operation)
     except ValueError:
         operation = Operation.WRITE
+    # Excluded OS cache/log noise: skip the expensive identity lookup
+    # entirely; the engine fast-paths these writes. Identity lookup
+    # per noise PID on the single message worker delayed attack
+    # decisions past the driver timeout in the 1.1.10 VM run.
+    if (policy is not None and operation.value in (1, 2, 5, 6)
+            and not (raw.flags & 2)):
+        try:
+            classification = policy.classify_path(
+                to_win32_path(raw.path),
+                to_win32_path(raw.target_path) if raw.target_path else "")
+        except Exception:
+            classification = None
+        if (classification is not None
+                and getattr(classification, "excluded", False)
+                and not getattr(classification, "protected", False)
+                and not getattr(classification, "defense_owned", False)
+                and not getattr(classification, "backup_critical", False)):
+            return FileEvent(
+                operation=operation, path=raw.path,
+                target_path=raw.target_path,
+                process=ProcessIdentity(pid=raw.process_id),
+                timestamp=_filetime_to_unix(raw.timestamp_filetime),
+                file_size=raw.file_size, flags=raw.flags,
+                source="minifilter", request_id=raw.request_id)
     identity = _cached_identity(raw.process_id)
     return FileEvent(operation=operation, path=raw.path, target_path=raw.target_path,
                      process=identity, timestamp=_filetime_to_unix(raw.timestamp_filetime),
@@ -78,6 +124,26 @@ class DriverClient:
         self._handle_lock = threading.Lock()
         self.connected = False
         self.worker_count = 1
+        # Decision-latency visibility: the driver waits at most
+        # RS_DECISION_TIMEOUT_MS (2000 ms) per event, then applies
+        # local allow. Slow decisions must be visible in the log
+        # instead of silently timing out in the kernel.
+        self.decision_count = 0
+        self.slow_decision_count = 0
+        self.max_decision_latency_ms = 0.0
+
+    def _note_latency(self, latency_ms: float) -> None:
+        self.decision_count = getattr(self, "decision_count", 0) + 1
+        if latency_ms > getattr(self, "max_decision_latency_ms", 0.0):
+            self.max_decision_latency_ms = latency_ms
+        if latency_ms >= 500.0:
+            self.slow_decision_count = getattr(
+                self, "slow_decision_count", 0) + 1
+            self.on_error(
+                f"slow decision latency_ms={latency_ms:.1f} "
+                f"(driver timeout 2000 ms; "
+                f"slow={self.slow_decision_count}/"
+                f"{self.decision_count})")
 
     # -- lifecycle --------------------------------------------------------
     def start(self) -> None:
@@ -171,6 +237,51 @@ class DriverClient:
                     self._stop.wait(backoff)
                     backoff = min(30.0, backoff * 2)
 
+    def _decide_safely(self, event: FileEvent) -> Decision:
+        """One bad event must never kill protection.
+
+        If the engine raises, answer with a safe decision instead of
+        letting the exception end the message loop (which left the
+        driver with no service and the attack unblocked in 1.1.8):
+        deny mutating operations on sensitive/protected paths when
+        that is determinable, allow everything else so a bug cannot
+        break ordinary work.
+        """
+        try:
+            return self.engine.decide(event)
+        except Exception as exc:
+            self.on_error(
+                f"decision failed for {event.path}: {exc!r}; "
+                "answering with safe fallback decision")
+            try:
+                self.engine.event_log.append("decision_failed", {
+                    "path": event.path,
+                    "operation": int(event.operation),
+                    "error": repr(exc)})
+            except Exception:
+                pass
+            deny = False
+            try:
+                if event.operation.is_mutating:
+                    classification = self.engine.policy.classify_path(
+                        event.path, event.target_path)
+                    deny = bool(classification.sensitive
+                                or classification.protected
+                                or classification.defense_owned)
+            except Exception:
+                deny = False
+            if deny:
+                return Decision(
+                    action=Action.DENY,
+                    risk=RiskAssessment(score=90.0, indicators=[]),
+                    trust=TrustLevel.UNKNOWN,
+                    reason="safe fallback: engine error on sensitive path")
+            return Decision(
+                action=Action.ALLOW,
+                risk=RiskAssessment(score=0.0, indicators=[]),
+                trust=TrustLevel.UNKNOWN,
+                reason="safe fallback: engine error")
+
     def _message_loop(self, fltlib, handle) -> None:
         buffer = ctypes.create_string_buffer(_FILTER_HEADER_SIZE + EVENT_SIZE)
         while not self._stop.is_set():
@@ -181,44 +292,60 @@ class DriverClient:
                         f"FilterGetMessage failed: HRESULT 0x{result & 0xFFFFFFFF:08x}")
                     self._close_handle()  # wake sibling workers; reconnect follows
                 return
-            reply_length = int.from_bytes(buffer.raw[0:4], "little")
-            message_id = int.from_bytes(buffer.raw[8:16], "little")
-            # Locate the event by its magic instead of assuming the
-            # FILTER_MESSAGE_HEADER size; log once if it is not at 16.
-            magic_at = buffer.raw.find((0x52534446).to_bytes(4, "little"))
-            if magic_at < 0:
-                self.on_error(
-                    f"empty driver message handle={handle} "
-                    f"result={result} first64=" + buffer.raw[:64].hex())
-                self._stop.wait(1.0)
+            try:
+                self._handle_message(fltlib, handle, buffer)
+            except Exception as exc:
+                # Per-message failure (parse, identity, reply): log and
+                # keep serving. Only a FilterGetMessage failure above
+                # ends the loop, and _run reconnects after that.
+                self.on_error(f"driver message handling failed: {exc!r}")
                 continue
-            if magic_at != _FILTER_HEADER_SIZE and not getattr(
-                    self, "_magic_offset_logged", False):
-                self._magic_offset_logged = True
-                self.on_error(f"driver event magic at offset {magic_at}")
-            raw = DriverEvent.unpack(
-                buffer.raw[magic_at:magic_at + EVENT_SIZE])
-            event = driver_event_to_file_event(raw)
-            decision = self.engine.decide(event)
-            if int(decision.action) != 0:
-                self.on_error(
-                    f"decision action={int(decision.action)} "
-                    f"score={int(decision.risk.score)} path={event.path}")
-            reply = DecisionReply(request_id=raw.request_id,
-                                  action=int(decision.action),
-                                  risk_score=int(decision.risk.score),
-                                  delay_ms=decision.delay_ms)
-            payload = reply.pack()
-            reply_buffer = ctypes.create_string_buffer(_FILTER_HEADER_SIZE + len(payload))
-            # FILTER_REPLY_HEADER { NTSTATUS Status; ULONGLONG MessageId; }
-            # Status stays zero (success); MessageId begins at offset 8.
-            ctypes.memmove(ctypes.addressof(reply_buffer) + 8,
-                           message_id.to_bytes(8, "little"), 8)
-            ctypes.memmove(ctypes.addressof(reply_buffer) + _FILTER_HEADER_SIZE,
-                           payload, len(payload))
-            fltlib.FilterReplyMessage(handle, reply_buffer, len(reply_buffer))
-            _ = reply_length
-            self._cache_decision(raw.process_id, decision)
+
+    def _handle_message(self, fltlib, handle, buffer) -> None:
+        reply_length = int.from_bytes(buffer.raw[0:4], "little")
+        message_id = int.from_bytes(buffer.raw[8:16], "little")
+        # Locate the event by its magic instead of assuming the
+        # FILTER_MESSAGE_HEADER size; log once if it is not at 16.
+        magic_at = buffer.raw.find((0x52534446).to_bytes(4, "little"))
+        if magic_at < 0:
+            self.on_error(
+                f"empty driver message handle={handle} "
+                f"first64=" + buffer.raw[:64].hex())
+            self._stop.wait(1.0)
+            return
+        if magic_at != _FILTER_HEADER_SIZE and not getattr(
+                self, "_magic_offset_logged", False):
+            self._magic_offset_logged = True
+            self.on_error(f"driver event magic at offset {magic_at}")
+        raw = DriverEvent.unpack(
+            buffer.raw[magic_at:magic_at + EVENT_SIZE])
+        event = driver_event_to_file_event(
+            raw, policy=getattr(self.engine, "policy", None))
+        started = time.perf_counter()
+        decision = self._decide_safely(event)
+        latency_ms = (time.perf_counter() - started) * 1000.0
+        self._note_latency(latency_ms)
+        if int(decision.action) != 0:
+            self.on_error(
+                f"decision action={int(decision.action)} "
+                f"score={int(decision.risk.score)} "
+                f"latency_ms={latency_ms:.1f} path={event.path}")
+        reply = DecisionReply(request_id=raw.request_id,
+                              action=int(reply_action(decision)),
+                              risk_score=int(decision.risk.score),
+                              delay_ms=0 if decision.action is Action.THROTTLE
+                              else decision.delay_ms)
+        payload = reply.pack()
+        reply_buffer = ctypes.create_string_buffer(_FILTER_HEADER_SIZE + len(payload))
+        # FILTER_REPLY_HEADER { NTSTATUS Status; ULONGLONG MessageId; }
+        # Status stays zero (success); MessageId begins at offset 8.
+        ctypes.memmove(ctypes.addressof(reply_buffer) + 8,
+                       message_id.to_bytes(8, "little"), 8)
+        ctypes.memmove(ctypes.addressof(reply_buffer) + _FILTER_HEADER_SIZE,
+                       payload, len(payload))
+        fltlib.FilterReplyMessage(handle, reply_buffer, len(reply_buffer))
+        _ = reply_length
+        self._cache_decision(raw.process_id, decision)
 
     def _send_initial_policy(self) -> None:
         """Push mode only; roots are already in driver registry config.

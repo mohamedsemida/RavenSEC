@@ -17,7 +17,7 @@ param(
     [ValidateSet('Release', 'Debug')]
     [string]$Configuration = 'Release',
 
-    [string]$Version = '1.1.7',
+    [string]$Version = '1.1.14',
 
     [string]$OutputDir,
 

@@ -72,7 +72,8 @@ class EngineTests(unittest.TestCase):
             decision = engine.decide(
                 FileEvent(Operation.WRITE, created[0], attacker()),
                 execute_response=False)
-            self.assertIs(decision.action, Action.DENY_TERMINATE_QUARANTINE)
+            # Deny-only default: blocked and marked, not terminated.
+            self.assertIs(decision.action, Action.DENY)
             tamper = ProcessIdentity(
                 pid=901, creation_time=3.0, image_path=r"C:\Windows\System32\vssadmin.exe",
                 sha256="f" * 64,

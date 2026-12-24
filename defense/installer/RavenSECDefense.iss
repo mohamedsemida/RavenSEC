@@ -14,7 +14,7 @@
 ; Payload is taken from the repository root (parent of installer\).
 
 #define MyAppName "RavenSEC Defense"
-#define MyAppVersion "1.1.7"
+#define MyAppVersion "1.1.14"
 #define MyAppPublisher "RavenSEC"
 #define PayloadDir ".."
 
