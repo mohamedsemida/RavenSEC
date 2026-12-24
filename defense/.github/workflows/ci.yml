@@ -1,0 +1,101 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      build_driver:
+        description: "Also attempt the Windows driver build (requires WDK on the runner)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  python:
+    name: Python (${{ matrix.os }}, ${{ matrix.python-version }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        python-version: ["3.11", "3.12"]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Install test tooling
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install pytest
+
+      - name: Compile Python sources
+        shell: bash
+        run: python -m compileall -q src tests scripts/evaluate.py
+
+      - name: Run Python tests
+        shell: bash
+        env:
+          PYTHONPATH: src
+        run: python -m pytest tests -q
+
+  # Driver builds need Visual Studio + the Windows Driver Kit (WDK) matching
+  # the driver project, plus signing decisions for any load test. Hosted
+  # runners do not guarantee a usable WDK, so this job is manual-only and
+  # fails loudly with prerequisites instead of pretending to pass. Prefer a
+  # self-hosted Windows runner/VM with VS + WDK installed and snapshotted.
+  driver:
+    name: Windows driver build (manual, WDK required)
+    if: github.event_name == 'workflow_dispatch' && inputs.build_driver
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check prerequisites (Visual Studio, MSBuild, WDK)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+          if (-not (Test-Path $vswhere)) {
+            throw 'Visual Studio not found. Use a runner/VM with Visual Studio and the Windows Driver Kit (WDK) installed.'
+          }
+          $install = & $vswhere -latest -products * -requires Microsoft.Component.MSBuild -property installationPath
+          if (-not $install) { throw 'MSBuild component not found in Visual Studio installation.' }
+          $msbuild = Join-Path $install.Trim() 'MSBuild\Current\Bin\MSBuild.exe'
+          if (-not (Test-Path $msbuild)) { throw "MSBuild not found at $msbuild." }
+          $wdkRoots = @(
+            (Join-Path ${env:ProgramFiles(x86)} 'Windows Kits\10\Include'),
+            (Join-Path $env:ProgramFiles 'Windows Kits\10\Include')
+          )
+          $wdk = $wdkRoots | Where-Object {
+            Test-Path (Join-Path $_ 'wdf')
+          } | Select-Object -First 1
+          if (-not $wdk) {
+            throw 'Windows Driver Kit (WDK) headers not found. Install the WDK matching the driver project, or build on a prepared self-hosted Windows VM. This job intentionally does not fake a driver build.'
+          }
+          "MSBuild: $msbuild" | Out-File -FilePath $env:GITHUB_ENV -Append
+          Write-Host "MSBuild: $msbuild"
+          Write-Host "WDK include root: $wdk"
+
+      - name: Build driver (Release|x64)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $solution = Get-ChildItem -Path driver -Recurse -Include *.sln, *.vcxproj -File |
+            Sort-Object { if ($_.Extension -eq '.sln') { 0 } else { 1 } } |
+            Select-Object -First 1
+          if (-not $solution) { throw 'No driver .sln/.vcxproj found under driver/.' }
+          & $env:MSBuild $solution.FullName /m /p:Configuration=Release /p:Platform=x64
+          if ($LASTEXITCODE -ne 0) { throw "Driver build failed with exit code $LASTEXITCODE." }
+          $sys = Get-ChildItem -Path driver -Recurse -Filter *.sys -File | Select-Object -First 1
+          $inf = Get-ChildItem -Path driver -Recurse -Filter *.inf -File | Select-Object -First 1
+          if (-not $sys -or -not $inf) {
+            throw 'Driver build finished without a .sys/.inf package; treating as failure.'
+          }
+          Write-Host "Driver package: $($sys.FullName), $($inf.FullName)"
+          Write-Host 'NOTE: build success is not load/protection validation. Validate in a snapshotted Windows VM per docs/TESTING_AND_EVALUATION.md.'

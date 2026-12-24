@@ -1,0 +1,20 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ravensec-defense"
+version = "1.1.7"
+description = "RavenSEC Defense: behavioral ransomware protection service for Windows endpoints"
+readme = "docs/PROTOCOL.md"
+requires-python = ">=3.11"
+license = { text = "Proprietary" }
+dependencies = []
+
+[project.optional-dependencies]
+
+[project.scripts]
+ravensec-defense = "ravensec_defense.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]

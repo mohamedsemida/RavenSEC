@@ -1,0 +1,17 @@
+RavenSEC Safe Ransomware Behavior Simulator v3.0 — Automated Test Results
+Date: 2026-12-20
+Command: python tests/test_simulator.py
+======================================================================
+test_01_init_and_verify_baseline                                    ... ok
+test_02_safety_path_guard_refuses_outside_and_traversal             ... ok
+test_03_all_six_families_and_restore_exact_sha256                   ... ok
+test_04_entropy_increases_on_reversible_modification                ... ok
+test_05_cl0p_staging_and_real_zip_compression_without_modifying_originals ... ok
+test_06_common_001_synthetic_only                                   ... ok
+test_07_benign_001_and_restore                                      ... ok
+test_08_variations_v2_and_v3_differ_and_restore                     ... ok
+test_09_kill_switch_prevents_run_when_armed                         ... ok
+----------------------------------------------------------------------
+Ran 9 tests in 11.990s
+
+OK (9/9 passed — 100%)

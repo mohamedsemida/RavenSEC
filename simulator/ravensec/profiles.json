@@ -1,0 +1,237 @@
+{
+  "lockbit": {
+    "scenario_id": "LOCKBIT-001",
+    "display_name": "LockBit-inspired",
+    "scenario_name": "High-Speed File Impact and Recovery Activity Simulation",
+    "description": "Very high-speed full/partial file impact, bulk rename, note per directory, and recovery/security synthetic telemetry.",
+    "extension": ".rvn_lockbit",
+    "note_name": "RVN_LOCKBIT_SIM_NOTE.txt",
+    "note_placement": "per_directory",
+    "modification_mode": "full",
+    "partial_chunk_bytes": 4096,
+    "speed_delay_sec": 0.0,
+    "batch_size": 10,
+    "file_impact": true,
+    "selection": {
+      "mode": "all"
+    },
+    "ordering": "name",
+    "modes": ["impact", "telemetry"],
+    "type_a_behaviors": [
+      "File Discovery",
+      "File Modification",
+      "File Renaming",
+      "Ransom Note Creation"
+    ],
+    "events": [
+      ["Recovery Interference", "T1490", "Synthetic only: recovery/shadow-copy interference recorded, never executed."],
+      ["Credential Access", "T1003.001", "Synthetic only: no credentials or LSASS memory accessed."],
+      ["Security Process Interference", "T1562.001", "Synthetic only: no security control or service stopped."],
+      ["Lateral Movement", "T1021", "Synthetic only: no remote session or host contacted."],
+      ["Data Exfiltration", "T1041", "Synthetic only: no network transfer occurred."]
+    ]
+  },
+  "conti": {
+    "scenario_id": "CONTI-001",
+    "display_name": "Conti-inspired",
+    "scenario_name": "File Impact and System Activity Simulation",
+    "description": "Fast full-content file impact with canary-first ordering, note per directory, and recovery/lateral synthetic telemetry.",
+    "extension": ".rvn_conti",
+    "note_name": "RVN_CONTI_SIM_NOTE.txt",
+    "note_placement": "per_directory",
+    "modification_mode": "full",
+    "partial_chunk_bytes": 4096,
+    "speed_delay_sec": 0.015,
+    "batch_size": 8,
+    "file_impact": true,
+    "selection": {
+      "mode": "all"
+    },
+    "ordering": "canary_first",
+    "modes": ["impact", "telemetry"],
+    "type_a_behaviors": [
+      "File Discovery",
+      "File Modification",
+      "File Renaming",
+      "Ransom Note Creation"
+    ],
+    "events": [
+      ["Recovery Interference", "T1490", "Synthetic only: shadow-copy interference indicator only."],
+      ["Credential Access", "T1003.001", "Synthetic only: no credential dumping performed."],
+      ["Lateral Movement", "T1021", "Synthetic only: no PsExec/WMI/remote execution occurs."],
+      ["Data Exfiltration", "T1041", "Synthetic only: no external upload occurs."]
+    ]
+  },
+  "blackcat": {
+    "scenario_id": "BLACKCAT-001",
+    "display_name": "BlackCat / ALPHV-inspired",
+    "scenario_name": "Cross-Platform and Partial Encryption Simulation",
+    "description": "Configurable intermittent/partial file modification, randomized neutral extension, single root note, and virtualization/security telemetry.",
+    "extension": "RANDOM",
+    "note_name": "RVN_BLACKCAT_SIM_NOTE.txt",
+    "note_placement": "root_only",
+    "modification_mode": "partial",
+    "partial_chunk_bytes": 512,
+    "speed_delay_sec": 0.02,
+    "batch_size": 6,
+    "file_impact": true,
+    "selection": {
+      "mode": "all"
+    },
+    "ordering": "name",
+    "modes": ["impact", "telemetry"],
+    "type_a_behaviors": [
+      "File Discovery",
+      "File Modification",
+      "File Renaming",
+      "Ransom Note Creation"
+    ],
+    "events": [
+      ["Credential Access", "T1003.001", "Synthetic only: no credentials accessed."],
+      ["Security Process Interference", "T1562.001", "Synthetic only: no EDR/AV tampered with."],
+      ["Lateral Movement", "T1021", "Synthetic only: no remote host accessed."],
+      ["Virtualization Impact", "T1486", "Synthetic only: no VMware/ESXi datastore touched."],
+      ["Data Exfiltration", "T1041", "Synthetic only: no real data exfiltrated."]
+    ]
+  },
+  "cl0p": {
+    "scenario_id": "CLOP-001",
+    "display_name": "Cl0p-inspired",
+    "scenario_name": "Data Collection, Compression and Exfiltration Simulation",
+    "description": "Zero file modification. Copies eligible dummy files into a local staging directory, compresses them into a ZIP archive, and emits synthetic exfiltration telemetry.",
+    "extension": ".rvn_cl0p",
+    "note_name": "RVN_CL0P_SIM_NOTE.txt",
+    "note_placement": "none",
+    "modification_mode": "none",
+    "partial_chunk_bytes": 0,
+    "speed_delay_sec": 0.04,
+    "batch_size": 5,
+    "file_impact": false,
+    "selection": {
+      "mode": "exclude_suffixes",
+      "suffixes": [".jpg", ".jpeg", ".png"]
+    },
+    "ordering": "name",
+    "modes": ["exfil_only", "telemetry"],
+    "type_a_behaviors": [
+      "File Discovery",
+      "Data Staging",
+      "Data Compression"
+    ],
+    "events": [
+      ["Data Exfiltration", "T1041", "Synthetic only: staged ZIP remains local inside workspace; zero network traffic."]
+    ]
+  },
+  "wannacry": {
+    "scenario_id": "WANNACRY-001",
+    "display_name": "WannaCry-inspired",
+    "scenario_name": "SMB Propagation Telemetry and File Impact Simulation",
+    "description": "Medium-speed full-content reversible modification, neutral extension rename, Desktop-folder note drop, and synthetic SMB propagation telemetry.",
+    "extension": ".rvn_wncry",
+    "note_name": "RVN_WANNACRY_SIM_NOTE.txt",
+    "note_placement": "desktop_like",
+    "modification_mode": "full",
+    "partial_chunk_bytes": 4096,
+    "speed_delay_sec": 0.03,
+    "batch_size": 6,
+    "file_impact": true,
+    "selection": {
+      "mode": "all"
+    },
+    "ordering": "name",
+    "modes": ["impact", "telemetry"],
+    "type_a_behaviors": [
+      "File Discovery",
+      "File Modification",
+      "File Renaming",
+      "Ransom Note Creation"
+    ],
+    "events": [
+      ["SMB Network Propagation", "T1210", "Synthetic only: no SMB scanning, exploit, or worm propagation occurs."]
+    ]
+  },
+  "akira": {
+    "scenario_id": "AKIRA-001",
+    "display_name": "Akira-inspired",
+    "scenario_name": "File Impact and Virtualization Activity Simulation",
+    "description": "Medium-speed partial/full reversible modification targeting files above minimum size, single root note, and remote-access/virtualization synthetic telemetry.",
+    "extension": ".rvn_akira",
+    "note_name": "RVN_AKIRA_SIM_NOTE.txt",
+    "note_placement": "root_only",
+    "modification_mode": "partial",
+    "partial_chunk_bytes": 1024,
+    "speed_delay_sec": 0.03,
+    "batch_size": 6,
+    "file_impact": true,
+    "selection": {
+      "mode": "min_size",
+      "minimum_bytes": 300
+    },
+    "ordering": "size_desc",
+    "modes": ["impact", "telemetry"],
+    "type_a_behaviors": [
+      "File Discovery",
+      "File Modification",
+      "File Renaming",
+      "Ransom Note Creation"
+    ],
+    "events": [
+      ["Credential Access", "T1003.001", "Synthetic only: no VPN/credential access occurs."],
+      ["Lateral Movement", "T1021", "Synthetic only: no remote shares enumerated."],
+      ["Virtualization Impact", "T1486", "Synthetic only: no ESXi/hypervisor files touched."],
+      ["Data Exfiltration", "T1041", "Synthetic only: no data transmitted externally."]
+    ]
+  },
+  "common": {
+    "scenario_id": "COMMON-001",
+    "display_name": "Shared Telemetry Scenario",
+    "scenario_name": "Security and Log Interference Telemetry",
+    "description": "Pure Type B synthetic telemetry scenario testing Defender detection rules, correlation, and Forensic timelines with zero file modifications.",
+    "extension": "",
+    "note_name": "",
+    "note_placement": "none",
+    "modification_mode": "none",
+    "partial_chunk_bytes": 0,
+    "speed_delay_sec": 0.0,
+    "batch_size": 1,
+    "file_impact": false,
+    "selection": {
+      "mode": "all"
+    },
+    "ordering": "name",
+    "modes": ["telemetry"],
+    "type_a_behaviors": [],
+    "events": [
+      ["Log Clearing Attempt", "T1070.001", "Synthetic only: real Windows Event Logs are completely untouched."],
+      ["Security Process Interference", "T1562.001", "Synthetic only: no security tool or Defender service is modified."],
+      ["Recovery Interference", "T1490", "Synthetic only: no backups or shadow copies are touched."]
+    ]
+  },
+  "benign": {
+    "scenario_id": "BENIGN-001",
+    "display_name": "Benign Workload Baseline",
+    "scenario_name": "Legitimate User File Activity",
+    "description": "Human-paced legitimate editing, backup copy, folder archiving, and minor renaming to benchmark Defender False Positive Rate (FPR). Expected decision: ALLOW.",
+    "extension": ".bak_copy",
+    "note_name": "",
+    "note_placement": "none",
+    "modification_mode": "benign_edit",
+    "partial_chunk_bytes": 0,
+    "speed_delay_sec": 0.18,
+    "batch_size": 2,
+    "file_impact": false,
+    "selection": {
+      "mode": "all"
+    },
+    "ordering": "name",
+    "modes": ["benign"],
+    "type_a_behaviors": [
+      "File Discovery",
+      "Benign File Edit",
+      "Benign Backup Copy",
+      "Benign Archive Creation",
+      "Benign Rename"
+    ],
+    "events": []
+  }
+}

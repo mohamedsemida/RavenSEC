@@ -1,0 +1,2 @@
+# RavenSEC Defense core is standard-library only (Python 3.11+).
+# Optional Windows service support: see requirements-windows.txt

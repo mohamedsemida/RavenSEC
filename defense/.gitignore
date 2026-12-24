@@ -1,0 +1,21 @@
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+build/
+dist/
+*.egg-info/
+# Local runtime state and secrets must never be committed or packaged.
+api-token.txt
+config.json
+*.log
+*.jsonl
+vault/
+quarantine/
+canaries/
+# Driver build outputs are produced in the Windows VM / release build.
+driver/x64/
+driver/ARM64/
+driver/*.sys
+driver/*.cat
+driver/*.cer

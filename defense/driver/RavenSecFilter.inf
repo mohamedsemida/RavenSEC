@@ -1,0 +1,111 @@
+; RavenSecFilter.inf
+;
+; RavenSEC Defense file-system minifilter installation INF.
+;
+; WARNING: The altitude below (328020, FSFilter Anti-Virus range) is a
+; PLACEHOLDER for development in an isolated test VM.  Production
+; distribution requires an altitude allocated by Microsoft for this
+; product, a signed catalog, and attestation/HLK signing.  See
+; README.md in this directory before installing anywhere.
+
+[Version]
+Signature   = "$WINDOWS NT$"
+Class       = ActivityMonitor
+ClassGuid   = {b86dff51-a31c-4bac-b3cf-e8cfe75c9fc2}
+Provider    = %ManufacturerName%
+DriverVer   = 12/22/2026,1.1.0.0
+CatalogFile = RavenSecFilter.cat
+PnpLockdown = 1
+
+[DestinationDirs]
+DefaultDestDir = 12
+
+[SourceDisksNames]
+1 = %DiskName%
+
+[SourceDisksFiles]
+RavenSecFilter.sys = 1
+
+[DefaultInstall.NTamd64]
+OptionDesc = %ServiceDescription%
+CopyFiles  = DriverCopyFiles
+AddReg     = DriverAddReg
+
+[DefaultInstall.NTamd64.Services]
+AddService = RavenSecFilter,,ServiceInstall
+
+[DefaultInstall.NTarm64]
+OptionDesc = %ServiceDescription%
+CopyFiles  = DriverCopyFiles
+AddReg     = DriverAddReg
+
+[DefaultInstall.NTarm64.Services]
+AddService = RavenSecFilter,,ServiceInstall
+
+[DefaultUninstall.NTamd64]
+DelFiles = DriverCopyFiles
+DelReg   = DriverAddReg
+
+[DefaultUninstall.NTamd64.Services]
+DelService = RavenSecFilter,0x200
+
+[DefaultUninstall.NTarm64]
+DelFiles = DriverCopyFiles
+DelReg   = DriverAddReg
+
+[DefaultUninstall.NTarm64.Services]
+DelService = RavenSecFilter,0x200
+
+[DriverCopyFiles]
+RavenSecFilter.sys
+
+[DriverAddReg]
+; No machine-wide registry values outside the service key.
+
+[ServiceInstall]
+DisplayName    = %ServiceDescription%
+Description    = %ServiceDescription%
+ServiceType    = 2                  ; SERVICE_FILE_SYSTEM_DRIVER
+; Demand start for development safety.  A production installer should
+; use system start (1) so protection is active before user logon, but
+; only after boot-path testing with Driver Verifier in a VM.
+StartType      = 3                  ; SERVICE_DEMAND_START
+ErrorControl   = 1                  ; SERVICE_ERROR_NORMAL
+ServiceBinary  = %12%\RavenSecFilter.sys
+LoadOrderGroup = "FSFilter Anti-Virus"
+Dependencies   = "FltMgr"
+AddReg         = ServiceAddReg
+
+[ServiceAddReg]
+HKR,"Instances","DefaultInstance",0x00000000,"RavenSecFilter Instance"
+HKR,"Instances\RavenSecFilter Instance","Altitude",0x00000000,"328020"
+HKR,"Instances\RavenSecFilter Instance","Flags",0x00010001,0
+
+; --- RavenSEC Defense parameters (HKLM\SYSTEM\CurrentControlSet\
+;     Services\RavenSecFilter\Parameters) ---
+; Mode: 0=monitor only, 1=enforce, 2=fail-closed protected roots.
+HKR,"Parameters","Mode",0x00010001,1
+; AllowUnload: set to 1 (then `fltmc unload RavenSecFilter`) for
+; maintenance.  The driver refuses unload/detach while enforcing
+; unless this is set.
+HKR,"Parameters","AllowUnload",0x00010001,0
+; RequireServicePath: 1 = only a process running from DefenseRoot may
+; connect as the Defense Service.  Set to 0 only for development.
+HKR,"Parameters","RequireServicePath",0x00010001,1
+; ServiceRoot: directory containing the Defense Service executable/interpreter.
+; The installer sets this to the Python directory; absent, DefenseRoot is used.
+HKR,"Parameters","DefenseRoot",0x00000000,"\??\C:\ProgramData\RavenSECDefense"
+HKR,"Parameters","VaultRoot",0x00000000,"\??\C:\ProgramData\RavenSECDefense\vault"
+; ProtectedRoots: REG_MULTI_SZ of DOS or NT paths.  Writes under these
+; roots are flagged for the service and denied locally in fail-closed
+; mode when the service is absent.  The installer widens this to the
+; Users tree of every fixed volume; the filter also attaches to every
+; writable volume and flags protected-extension files anywhere outside
+; excluded Windows/system folders (whole-device coverage).  Dummy files
+; are canaries/lab tests only, never the protection scope.
+HKR,"Parameters","ProtectedRoots",0x00010000,"\??\C:\Users"
+
+[Strings]
+ManufacturerName   = "RavenSEC"
+DiskName           = "RavenSEC Defense Installation Disk"
+ServiceDescription = "RavenSEC Defense File System Filter"
